@@ -7,6 +7,8 @@ import {
     numberToMac,
     parseDevices,
     presenceLogLevel,
+    RECOVER_RECONNECT_MS,
+    recoveryAction,
     toObjectId,
 } from './devices';
 
@@ -117,5 +119,34 @@ describe('devices', () => {
         expect(presenceLogLevel({ seasonal: false }, false)).to.equal('warn');
         expect(presenceLogLevel({ seasonal: true }, false)).to.equal('info');
         expect(presenceLogLevel({ seasonal: false }, true)).to.equal('info');
+    });
+
+    describe('recoveryAction', () => {
+        const T = 1_000_000_000;
+        const base = {
+            reachable: false as boolean | undefined,
+            lastSeen: T,
+            lastConnectFailure: (T + 11_000) as number | undefined,
+            step: 0,
+            stepAt: 0,
+            othersHeard: true,
+            now: T + 5 * 60_000,
+        };
+        it('cancels first, then reconnects after the wait, then stops', () => {
+            expect(recoveryAction(base)).to.equal('cancel');
+            const cancelled = { ...base, step: 1, stepAt: base.now };
+            expect(recoveryAction({ ...cancelled, now: base.now + RECOVER_RECONNECT_MS - 1 })).to.equal('none');
+            expect(recoveryAction({ ...cancelled, now: base.now + RECOVER_RECONNECT_MS })).to.equal('reconnect');
+            expect(recoveryAction({ ...cancelled, step: 2, now: base.now + 3_600_000 })).to.equal('none');
+        });
+        it('does nothing without our own failed connection around the silence (app/hub, no power)', () => {
+            expect(recoveryAction({ ...base, lastConnectFailure: undefined })).to.equal('none');
+            expect(recoveryAction({ ...base, lastConnectFailure: T - 2 * 60_000 })).to.equal('none');
+        });
+        it('does nothing while reachable or when the proxy hears nobody', () => {
+            expect(recoveryAction({ ...base, reachable: true })).to.equal('none');
+            expect(recoveryAction({ ...base, reachable: undefined })).to.equal('none');
+            expect(recoveryAction({ ...base, othersHeard: false })).to.equal('none');
+        });
     });
 });

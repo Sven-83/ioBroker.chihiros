@@ -125,6 +125,22 @@ describe('gatt', () => {
             expect((e as Error).message).to.match(/error 133/);
         }
         expect(api.writes).to.have.length(0);
+        // every failed attempt cancels a connection the proxy might still open late
+        expect(api.disconnects).to.equal(2);
+    });
+
+    it('cancels a late connection after a connect timeout, then retries', async () => {
+        const api = new FakeGatt();
+        let calls = 0;
+        api.connectBluetoothDeviceService = (): Promise<{ connected: boolean }> =>
+            ++calls === 1
+                ? Promise.reject(new Error('sendMessage timeout waiting for BluetoothDeviceConnectionResponse'))
+                : Promise.resolve({ connected: true });
+        api.reply = () => [INFO];
+        await runSession(api, opts, scheduler);
+        // one cancel after the timeout, one regular disconnect at the end
+        expect(api.disconnects).to.equal(2);
+        expect(api.writes).to.have.length(1);
     });
 
     it('fails on a missing answer but still disconnects', async () => {

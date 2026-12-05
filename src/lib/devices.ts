@@ -192,3 +192,50 @@ export function decideReachable(
 export function presenceLogLevel(device: Pick<Device, 'seasonal'>, reachable: boolean): 'info' | 'warn' {
     return reachable || device.seasonal ? 'info' : 'warn';
 }
+
+/** Window around the last advertisement in which a failed connection counts as the cause of the silence */
+export const SUSPECT_WINDOW_MS = 60_000;
+/** Wait after cancelling before the proxy connection is rebuilt */
+export const RECOVER_RECONNECT_MS = 5 * 60_000;
+
+/** Input of {@link recoveryAction} */
+export interface RecoveryInput {
+    /** Current reachable flag */
+    reachable: boolean | undefined;
+    /** Last advertisement */
+    lastSeen: number | undefined;
+    /** Last failed connection attempt of this adapter */
+    lastConnectFailure: number | undefined;
+    /** Recovery steps done in this outage (0 none, 1 cancelled, 2 reconnected) */
+    step: number;
+    /** When the last step was done */
+    stepAt: number;
+    /** Another device was heard recently (the proxy itself works) */
+    othersHeard: boolean;
+    /** Now */
+    now: number;
+}
+
+/**
+ * Recovery of a device that went silent right after a failed connection attempt of this adapter:
+ * the proxy may still hold that connection (the device then stops advertising). First cancel the connection,
+ * then rebuild the proxy connection (the proxy drops all its BLE connections). Once per outage; a device held
+ * by the app/hub or without power is not touched because no connection attempt of ours preceded the silence.
+ *
+ * @param o Current situation of the device
+ */
+export function recoveryAction(o: RecoveryInput): 'none' | 'cancel' | 'reconnect' {
+    if (o.reachable !== false || !o.othersHeard || o.lastSeen === undefined || o.lastConnectFailure === undefined) {
+        return 'none';
+    }
+    if (o.lastConnectFailure < o.lastSeen - SUSPECT_WINDOW_MS) {
+        return 'none';
+    }
+    if (o.step === 0) {
+        return 'cancel';
+    }
+    if (o.step === 1 && o.now - o.stepAt >= RECOVER_RECONNECT_MS) {
+        return 'reconnect';
+    }
+    return 'none';
+}

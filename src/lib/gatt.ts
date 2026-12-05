@@ -168,6 +168,14 @@ export async function runSession(api: GattApi, opt: SessionOptions, scheduler: S
             );
         });
 
+    const cancelConnect = async (): Promise<void> => {
+        try {
+            await withTimeout(api.disconnectBluetoothDeviceService(opt.address), 5_000, 'disconnect');
+        } catch {
+            // nothing to cancel, or the proxy is gone
+        }
+    };
+
     let connected = false;
     let lastError = '';
     for (let i = 1; i <= opt.attempts && !connected; i++) {
@@ -184,8 +192,13 @@ export async function runSession(api: GattApi, opt: SessionOptions, scheduler: S
         } catch (e) {
             lastError = (e as Error).message;
         }
-        if (!connected && i < opt.attempts) {
-            await sleep(1_000);
+        if (!connected) {
+            // the proxy keeps trying after the library gave up waiting (10 s); a connection that comes up late
+            // stays open and holds the device (it stops advertising) - cancel it explicitly
+            await cancelConnect();
+            if (i < opt.attempts) {
+                await sleep(1_000);
+            }
         }
     }
     if (!connected) {

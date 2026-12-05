@@ -19,6 +19,8 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var devices_exports = {};
 __export(devices_exports, {
   DEVICE_TYPES: () => DEVICE_TYPES,
+  RECOVER_RECONNECT_MS: () => RECOVER_RECONNECT_MS,
+  SUSPECT_WINDOW_MS: () => SUSPECT_WINDOW_MS,
   decideReachable: () => decideReachable,
   isReachable: () => isReachable,
   macToNumber: () => macToNumber,
@@ -26,6 +28,7 @@ __export(devices_exports, {
   numberToMac: () => numberToMac,
   parseDevices: () => parseDevices,
   presenceLogLevel: () => presenceLogLevel,
+  recoveryAction: () => recoveryAction,
   toObjectId: () => toObjectId
 });
 module.exports = __toCommonJS(devices_exports);
@@ -113,9 +116,28 @@ function decideReachable(lastSeen, now, timeoutMs, listeningSince, previous) {
 function presenceLogLevel(device, reachable) {
   return reachable || device.seasonal ? "info" : "warn";
 }
+const SUSPECT_WINDOW_MS = 6e4;
+const RECOVER_RECONNECT_MS = 5 * 6e4;
+function recoveryAction(o) {
+  if (o.reachable !== false || !o.othersHeard || o.lastSeen === void 0 || o.lastConnectFailure === void 0) {
+    return "none";
+  }
+  if (o.lastConnectFailure < o.lastSeen - SUSPECT_WINDOW_MS) {
+    return "none";
+  }
+  if (o.step === 0) {
+    return "cancel";
+  }
+  if (o.step === 1 && o.now - o.stepAt >= RECOVER_RECONNECT_MS) {
+    return "reconnect";
+  }
+  return "none";
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   DEVICE_TYPES,
+  RECOVER_RECONNECT_MS,
+  SUSPECT_WINDOW_MS,
   decideReachable,
   isReachable,
   macToNumber,
@@ -123,6 +145,7 @@ function presenceLogLevel(device, reachable) {
   numberToMac,
   parseDevices,
   presenceLogLevel,
+  recoveryAction,
   toObjectId
 });
 //# sourceMappingURL=devices.js.map

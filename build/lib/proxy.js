@@ -93,6 +93,21 @@ class ProxyClient extends import_node_events.EventEmitter {
     this.attempt = 0;
     this.connect();
   }
+  /**
+   * Closes the connection and connects again right away (the proxy then drops all BLE connections it holds
+   * for this client).
+   *
+   * @param reason Logged reason
+   */
+  reconnect(reason) {
+    if (this.stopped) {
+      return;
+    }
+    this.log.info(`proxy ${this.cfg.host}: reconnecting (${reason})`);
+    this.teardown(reason);
+    this.attempt = 0;
+    this.connect();
+  }
   /** Closes the connection; no reconnect afterwards */
   stop() {
     this.stopped = true;

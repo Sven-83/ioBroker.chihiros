@@ -206,4 +206,22 @@ describe('proxy', () => {
         expect(events).to.deep.equal(['up']);
         client.stop();
     });
+
+    it('reconnects at once on request and ignores the old connection', async () => {
+        const { conns, client, events } = setup();
+        client.start();
+        conns[0].emit('authorized');
+        await flush();
+        client.reconnect('device silent');
+        expect(conns).to.have.length(2);
+        expect(events).to.deep.equal(['up', 'down']);
+        conns[0].emit('disconnected');
+        conns[1].emit('authorized');
+        await flush();
+        expect(events).to.deep.equal(['up', 'down', 'up']);
+        expect(conns).to.have.length(2);
+        client.stop();
+        client.reconnect('after stop');
+        expect(conns).to.have.length(2);
+    });
 });

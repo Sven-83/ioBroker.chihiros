@@ -291,7 +291,9 @@ class Chihiros extends utils.Adapter {
         values,
         commandSeq: 0,
         autoActive: d.type === "fan" && (autoActive == null ? void 0 : autoActive.val) === true,
-        autoTriedAt: 0
+        autoTriedAt: 0,
+        recoveryStep: 0,
+        recoveryAt: 0
       });
       const indicator = (0, import_power.powerIndicator)(d.type);
       if (indicator && d.powerState) {
@@ -593,6 +595,14 @@ class Chihiros extends utils.Adapter {
         if (reachable !== void 0 && reachable !== rt.reachable) {
           const first = rt.reachable === void 0;
           rt.reachable = reachable;
+          if (reachable) {
+            if (rt.recoveryStep > 0) {
+              this.log.info(
+                `${d.name}: recovered after ${rt.recoveryStep === 1 ? "cancelling the connection" : "reconnecting the proxy"}`
+              );
+            }
+            rt.recoveryStep = 0;
+          }
           if (reachable && !first && d.type !== "light") {
             rt.clockDue = true;
             rt.clockReason = "heard again";
@@ -609,8 +619,58 @@ class Chihiros extends utils.Adapter {
           await this.setState(`devices.${d.id}.rssi`, rt.rssi, true);
         }
       }
+      this.recover(now);
     } catch (e) {
       this.log.warn(`evaluate failed: ${e.message}`);
+    }
+  }
+  /**
+   * A device that went silent right after a failed connection attempt may be held by a late connection on the
+   * proxy (5.12.2026: Doctor silent for an hour until the adapter restarted). Cancel it, then reconnect the proxy.
+   *
+   * @param now Current time
+   */
+  recover(now) {
+    var _a;
+    if (!((_a = this.proxy) == null ? void 0 : _a.connection) || this.stopping) {
+      return;
+    }
+    const heard = [...this.runtime.values()].filter((r) => r.reachable === true);
+    for (const rt of this.runtime.values()) {
+      const action = (0, import_devices.recoveryAction)({
+        reachable: rt.reachable,
+        lastSeen: rt.lastSeen,
+        lastConnectFailure: rt.lastConnectFailure,
+        step: rt.recoveryStep,
+        stepAt: rt.recoveryAt,
+        othersHeard: heard.some((r) => r !== rt),
+        now
+      });
+      const d = rt.device;
+      if (action === "cancel") {
+        rt.recoveryStep = 1;
+        rt.recoveryAt = now;
+        this.log.info(
+          `${d.name}: silent after a failed connection - cancelling a connection the proxy may still hold`
+        );
+        void this.withGatt(async () => {
+          var _a2;
+          const conn = (_a2 = this.proxy) == null ? void 0 : _a2.connection;
+          try {
+            await (conn == null ? void 0 : conn.disconnectBluetoothDeviceService(d.macNum));
+          } catch {
+          }
+        });
+      } else if (action === "reconnect") {
+        rt.recoveryStep = 2;
+        rt.recoveryAt = now;
+        this.log.warn(`${d.name}: still silent - reconnecting the proxy to drop its connections`);
+        void this.withGatt(() => {
+          var _a2;
+          return Promise.resolve((_a2 = this.proxy) == null ? void 0 : _a2.reconnect(`${d.name} silent`));
+        });
+        return;
+      }
     }
   }
   schedulePoll(ms) {
@@ -729,6 +789,9 @@ class Chihiros extends utils.Adapter {
       }
       rt.readFailures++;
       const busy = e instanceof import_gatt.SessionError && e.busy;
+      if (busy) {
+        rt.lastConnectFailure = Date.now();
+      }
       const msg = `${e.message}${busy ? " - held by the app/hub?" : ""}`;
       await this.setState(`devices.${d.id}.readError`, msg, true);
       const level = rt.readFailures === 1 || rt.readFailures % 12 === 0 ? "warn" : "debug";
@@ -909,6 +972,9 @@ class Chihiros extends utils.Adapter {
         return false;
       }
       const busy = e instanceof import_gatt.SessionError && e.busy;
+      if (busy) {
+        rt.lastConnectFailure = Date.now();
+      }
       const msg = `${e.message}${busy ? " - held by the app/hub?" : ""}`;
       if (!plan) {
         await this.setState(`${base}.lastCommand`, `${stateId} ${JSON.stringify(value)}`, true);

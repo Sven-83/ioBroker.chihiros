@@ -84,6 +84,12 @@ async function runSession(api, opt, scheduler) {
       }
     );
   });
+  const cancelConnect = async () => {
+    try {
+      await withTimeout(api.disconnectBluetoothDeviceService(opt.address), 5e3, "disconnect");
+    } catch {
+    }
+  };
   let connected = false;
   let lastError = "";
   for (let i = 1; i <= opt.attempts && !connected; i++) {
@@ -100,8 +106,11 @@ async function runSession(api, opt, scheduler) {
     } catch (e) {
       lastError = e.message;
     }
-    if (!connected && i < opt.attempts) {
-      await sleep(1e3);
+    if (!connected) {
+      await cancelConnect();
+      if (i < opt.attempts) {
+        await sleep(1e3);
+      }
     }
   }
   if (!connected) {

@@ -7,7 +7,7 @@
  */
 import * as utils from '@iobroker/adapter-core';
 import { Connection } from '@2colors/esphome-native-api';
-import { type Device, decideReachable, parseDevices, presenceLogLevel } from './lib/devices';
+import { type Device, decideReachable, parseDevices, presenceLogLevel, recoveryAction } from './lib/devices';
 import { type GattApi, runSession, SessionError } from './lib/gatt';
 import {
     COMMON_COMMAND_STATES,
@@ -136,6 +136,12 @@ interface DeviceRuntime {
     /** Fan: set by hand while the automatic was on - the automatic waits until the water is cool again */
     /** Fan: last switch attempt of the automatic */
     autoTriedAt: number;
+    /** Last failed connection attempt (the proxy may hold a late connection afterwards) */
+    lastConnectFailure?: number;
+    /** Recovery steps in the current outage: 0 none, 1 connection cancelled, 2 proxy reconnected */
+    recoveryStep: number;
+    /** When the last recovery step was done */
+    recoveryAt: number;
 }
 
 class Chihiros extends utils.Adapter {
@@ -372,6 +378,8 @@ class Chihiros extends utils.Adapter {
                 commandSeq: 0,
                 autoActive: d.type === 'fan' && autoActive?.val === true,
                 autoTriedAt: 0,
+                recoveryStep: 0,
+                recoveryAt: 0,
             });
             const indicator = powerIndicator(d.type);
             if (indicator && d.powerState) {
@@ -689,6 +697,14 @@ class Chihiros extends utils.Adapter {
                 if (reachable !== undefined && reachable !== rt.reachable) {
                     const first = rt.reachable === undefined;
                     rt.reachable = reachable;
+                    if (reachable) {
+                        if (rt.recoveryStep > 0) {
+                            this.log.info(
+                                `${d.name}: recovered after ${rt.recoveryStep === 1 ? 'cancelling the connection' : 'reconnecting the proxy'}`,
+                            );
+                        }
+                        rt.recoveryStep = 0;
+                    }
                     if (reachable && !first && d.type !== 'light') {
                         // back after a power cut or after the app: the clock may be wrong
                         rt.clockDue = true;
@@ -710,8 +726,56 @@ class Chihiros extends utils.Adapter {
                     await this.setState(`devices.${d.id}.rssi`, rt.rssi, true);
                 }
             }
+            this.recover(now);
         } catch (e) {
             this.log.warn(`evaluate failed: ${(e as Error).message}`);
+        }
+    }
+
+    /**
+     * A device that went silent right after a failed connection attempt may be held by a late connection on the
+     * proxy (5.12.2026: Doctor silent for an hour until the adapter restarted). Cancel it, then reconnect the proxy.
+     *
+     * @param now Current time
+     */
+    private recover(now: number): void {
+        if (!this.proxy?.connection || this.stopping) {
+            return;
+        }
+        const heard = [...this.runtime.values()].filter(r => r.reachable === true);
+        for (const rt of this.runtime.values()) {
+            const action = recoveryAction({
+                reachable: rt.reachable,
+                lastSeen: rt.lastSeen,
+                lastConnectFailure: rt.lastConnectFailure,
+                step: rt.recoveryStep,
+                stepAt: rt.recoveryAt,
+                othersHeard: heard.some(r => r !== rt),
+                now,
+            });
+            const d = rt.device;
+            if (action === 'cancel') {
+                rt.recoveryStep = 1;
+                rt.recoveryAt = now;
+                this.log.info(
+                    `${d.name}: silent after a failed connection - cancelling a connection the proxy may still hold`,
+                );
+                void this.withGatt(async () => {
+                    const conn = this.proxy?.connection as unknown as GattApi | null;
+                    try {
+                        await conn?.disconnectBluetoothDeviceService(d.macNum);
+                    } catch {
+                        // nothing to cancel
+                    }
+                });
+            } else if (action === 'reconnect') {
+                rt.recoveryStep = 2;
+                rt.recoveryAt = now;
+                this.log.warn(`${d.name}: still silent - reconnecting the proxy to drop its connections`);
+                // after the running GATT session, so no session is cut off
+                void this.withGatt(() => Promise.resolve(this.proxy?.reconnect(`${d.name} silent`)));
+                return;
+            }
         }
     }
 
@@ -836,6 +900,9 @@ class Chihiros extends utils.Adapter {
             }
             rt.readFailures++;
             const busy = e instanceof SessionError && e.busy;
+            if (busy) {
+                rt.lastConnectFailure = Date.now();
+            }
             const msg = `${(e as Error).message}${busy ? ' - held by the app/hub?' : ''}`;
             await this.setState(`devices.${d.id}.readError`, msg, true);
             // warn once, then every 12th failure (about once an hour with the default interval)
@@ -1030,6 +1097,9 @@ class Chihiros extends utils.Adapter {
                 return false;
             }
             const busy = e instanceof SessionError && e.busy;
+            if (busy) {
+                rt.lastConnectFailure = Date.now();
+            }
             const msg = `${(e as Error).message}${busy ? ' - held by the app/hub?' : ''}`;
             if (!plan) {
                 await this.setState(`${base}.lastCommand`, `${stateId} ${JSON.stringify(value)}`, true);
